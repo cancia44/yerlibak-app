@@ -1,0 +1,6 @@
+{
+  "name": "YerliBak",
+  "description": "Yerli Üretim & Menşei Rehberi — Çevrimdışı barkod okuma, akıllı Türkçe marka arama ve uzaktan JSON güncelleme destekli tüketici rehberi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

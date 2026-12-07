@@ -1,0 +1,17 @@
+{
+  "veritabani_surumu": 84,
+  "surum_etiketi": "v10.0",
+  "guncelleme_tarihi": "7.12.2026",
+  "son_guncelleme": "7.12.2026",
+  "toplam_marka": 75389,
+  "parca_boyutu": 15000,
+  "parcalar": [
+    "markalar_1.json",
+    "markalar_2.json",
+    "markalar_3.json",
+    "markalar_4.json",
+    "markalar_5.json",
+    "markalar_6.json"
+  ],
+  "markalar": []
+}
