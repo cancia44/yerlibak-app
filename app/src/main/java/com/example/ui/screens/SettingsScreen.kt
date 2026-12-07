@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.AddCircle
 import androidx.compose.material.icons.rounded.Balance
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeveloperMode
@@ -44,6 +45,8 @@ import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -52,6 +55,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -77,6 +81,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -98,6 +103,8 @@ fun SettingsScreen(
     onToggleTheme: () -> Unit,
     onCheckUpdates: () -> Unit,
     onSaveDeveloperUrls: (String, String) -> Unit,
+    onSaveGithubToken: (String) -> Unit,
+    onPublishToGithub: (String) -> Unit,
     onToggleBrandStatusForTesting: (String) -> Unit,
     onResetLocalCache: () -> Unit,
     onAddCustomBrand: (String, String, String, Boolean, String, String) -> Unit,
@@ -417,6 +424,8 @@ fun SettingsScreen(
             uiState = uiState,
             onDismiss = { showDevConsoleDialog = false },
             onSaveUrls = onSaveDeveloperUrls,
+            onSaveGithubToken = onSaveGithubToken,
+            onPublishToGithub = onPublishToGithub,
             onToggleBrandStatus = onToggleBrandStatusForTesting,
             onResetCache = onResetLocalCache,
             onAddCustomBrand = onAddCustomBrand,
@@ -540,6 +549,8 @@ private fun DeveloperConsoleDialog(
     uiState: YerliBakUiState,
     onDismiss: () -> Unit,
     onSaveUrls: (String, String) -> Unit,
+    onSaveGithubToken: (String) -> Unit,
+    onPublishToGithub: (String) -> Unit,
     onToggleBrandStatus: (String) -> Unit,
     onResetCache: () -> Unit,
     onAddCustomBrand: (String, String, String, Boolean, String, String) -> Unit,
@@ -554,6 +565,8 @@ private fun DeveloperConsoleDialog(
         mutableStateOf(uiState.remoteJsonUrl.ifBlank { YerliBakRepository.DEFAULT_REMOTE_JSON_URL })
     }
     var webhookUrlInput by remember(uiState.webhookUrl) { mutableStateOf(uiState.webhookUrl) }
+    var githubTokenInput by remember(uiState.githubToken) { mutableStateOf(uiState.githubToken) }
+    var showGithubToken by remember { mutableStateOf(false) }
     var filterText by remember { mutableStateOf("") }
     var brandIdForBarcodeAdd by remember { mutableStateOf<String?>(null) }
 
@@ -1070,7 +1083,7 @@ private fun DeveloperConsoleDialog(
                             .fillMaxWidth()
                             .testTag("dev_remote_url_input"),
                         label = { Text("Uzak JSON Veritabanı URL") },
-                        placeholder = { Text("https://raw.githubusercontent.com/cancia44/yerlibak-db/main/markalar.json") },
+                        placeholder = { Text(YerliBakRepository.DEFAULT_REMOTE_JSON_URL) },
                         supportingText = { Text("Boş bırakılırsa varsayılan GitHub Raw adresi kullanılır.") },
                         singleLine = true,
                         colors = fieldColors
@@ -1130,6 +1143,162 @@ private fun DeveloperConsoleDialog(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Önbelleği Sıfırla")
+                        }
+                    }
+
+                    HorizontalDivider(color = extraColors.cardBorder)
+
+                    // 2B. Direct GitHub Publish (PAT stored locally on device only)
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.background,
+                        border = BorderStroke(1.dp, extraColors.cardBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CloudUpload,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "GitHub'a Doğrudan Yayınla",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Text(
+                                    text = if (uiState.pendingPublishCount > 0) {
+                                        "${uiState.pendingPublishCount} değişiklik"
+                                    } else {
+                                        "Güncel"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (uiState.pendingPublishCount > 0) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+
+                            OutlinedTextField(
+                                value = githubTokenInput,
+                                onValueChange = { githubTokenInput = it },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("dev_github_token_input"),
+                                label = { Text("GitHub Token (PAT)") },
+                                placeholder = { Text("github_pat_...") },
+                                supportingText = {
+                                    Text("Token yalnızca bu cihazda şifreli olarak saklanır; koda veya depoya yazılmaz.")
+                                },
+                                singleLine = true,
+                                visualTransformation = if (showGithubToken) {
+                                    VisualTransformation.None
+                                } else {
+                                    PasswordVisualTransformation()
+                                },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = { showGithubToken = !showGithubToken },
+                                        modifier = Modifier.testTag("dev_toggle_token_visibility")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (showGithubToken) {
+                                                Icons.Rounded.VisibilityOff
+                                            } else {
+                                                Icons.Rounded.Visibility
+                                            },
+                                            contentDescription = if (showGithubToken) {
+                                                "Tokeni gizle"
+                                            } else {
+                                                "Tokeni göster"
+                                            }
+                                        )
+                                    }
+                                },
+                                colors = fieldColors
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onSaveGithubToken(githubTokenInput) },
+                                    enabled = !uiState.isPublishingToGithub,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("dev_save_github_token_button"),
+                                    border = BorderStroke(1.dp, extraColors.inputBorder)
+                                ) {
+                                    Text("Token Kaydet", maxLines = 1)
+                                }
+
+                                Button(
+                                    onClick = { onPublishToGithub(githubTokenInput) },
+                                    enabled = !uiState.isPublishingToGithub,
+                                    modifier = Modifier
+                                        .weight(1.2f)
+                                        .testTag("dev_publish_github_button")
+                                ) {
+                                    if (uiState.isPublishingToGithub) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.onPrimary
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Yayınlanıyor...", maxLines = 1)
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CloudUpload,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("GitHub'a Yayınla", maxLines = 1)
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(visible = uiState.githubPublishMessage != null) {
+                                val isSuccess = uiState.githubPublishSuccess == true
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("dev_github_publish_status"),
+                                    shape = MaterialTheme.shapes.small,
+                                    color = if (isSuccess) extraColors.localContainer else extraColors.boycottContainer,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isSuccess) {
+                                            extraColors.localAccent.copy(alpha = 0.4f)
+                                        } else {
+                                            extraColors.boycottAccent.copy(alpha = 0.4f)
+                                        }
+                                    )
+                                ) {
+                                    Text(
+                                        text = uiState.githubPublishMessage.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (isSuccess) extraColors.onLocalContainer else extraColors.onBoycottContainer,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
                         }
                     }
 

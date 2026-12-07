@@ -3,6 +3,7 @@ package com.example.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.GitHubPublishResult
 import com.example.data.RemoteUpdateResult
 import com.example.data.YerliBakRepository
 import com.example.model.BarcodeMatcher
@@ -58,6 +59,11 @@ data class YerliBakUiState(
     val updateStatusMessage: String? = null,
     val remoteJsonUrl: String = YerliBakRepository.DEFAULT_REMOTE_JSON_URL,
     val webhookUrl: String = "",
+    val githubToken: String = "",
+    val pendingPublishCount: Int = 0,
+    val isPublishingToGithub: Boolean = false,
+    val githubPublishMessage: String? = null,
+    val githubPublishSuccess: Boolean? = null,
 
     // Scanner Modal
     val scannerTarget: ScannerTarget? = null
@@ -74,7 +80,9 @@ class YerliBakViewModel(private val repository: YerliBakRepository) : ViewModel(
         YerliBakUiState(
             isDarkTheme = repository.isDarkTheme(),
             remoteJsonUrl = repository.getRemoteJsonUrl(),
-            webhookUrl = repository.getWebhookUrl()
+            webhookUrl = repository.getWebhookUrl(),
+            githubToken = repository.getGithubToken(),
+            pendingPublishCount = repository.getPendingPublishBrandIds().size
         )
     )
     val uiState: StateFlow<YerliBakUiState> = _uiState.asStateFlow()
@@ -472,7 +480,8 @@ class YerliBakViewModel(private val repository: YerliBakRepository) : ViewModel(
             _uiState.update {
                 it.copy(
                     database = updatedDb,
-                    activeDetailBrand = updatedDetail
+                    activeDetailBrand = updatedDetail,
+                    pendingPublishCount = repository.getPendingPublishBrandIds().size
                 )
             }
         }
@@ -499,6 +508,7 @@ class YerliBakViewModel(private val repository: YerliBakRepository) : ViewModel(
                     remoteJsonUrl = repository.getRemoteJsonUrl(),
                     activeDetailBrand = null,
                     isCheckingUpdate = false,
+                    pendingPublishCount = repository.getPendingPublishBrandIds().size,
                     updateStatusMessage = message
                 )
             }
@@ -555,6 +565,7 @@ class YerliBakViewModel(private val repository: YerliBakRepository) : ViewModel(
             _uiState.update {
                 it.copy(
                     database = updatedDb,
+                    pendingPublishCount = repository.getPendingPublishBrandIds().size,
                     updateStatusMessage = "\"$cleanName\" ($cleanCategory) yerel listeye eklendi."
                 )
             }
@@ -575,8 +586,68 @@ class YerliBakViewModel(private val repository: YerliBakRepository) : ViewModel(
             _uiState.update {
                 it.copy(
                     database = updatedDb,
-                    activeDetailBrand = updatedDetail
+                    activeDetailBrand = updatedDetail,
+                    pendingPublishCount = repository.getPendingPublishBrandIds().size
                 )
+            }
+        }
+    }
+
+    fun saveGithubToken(token: String) {
+        repository.saveGithubToken(token)
+        val stored = repository.getGithubToken()
+        _uiState.update {
+            it.copy(
+                githubToken = stored,
+                githubPublishMessage = if (stored.isNotEmpty()) {
+                    "GitHub Token yalnızca bu cihazda yerel olarak kaydedildi."
+                } else {
+                    "Kayıtlı GitHub Token bu cihazdan silindi."
+                },
+                githubPublishSuccess = true
+            )
+        }
+    }
+
+    fun publishChangesToGithub(tokenInput: String) {
+        if (_uiState.value.isPublishingToGithub) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isPublishingToGithub = true,
+                    githubPublishMessage = null,
+                    githubPublishSuccess = null
+                )
+            }
+            val (result, updatedDb) = repository.publishChangesToGithub(
+                currentDb = _uiState.value.database,
+                tokenInput = tokenInput
+            )
+            when (result) {
+                is GitHubPublishResult.Success -> {
+                    val filesSummary = result.updatedFiles.joinToString(", ")
+                    _uiState.update {
+                        it.copy(
+                            database = updatedDb ?: it.database,
+                            githubToken = repository.getGithubToken(),
+                            pendingPublishCount = repository.getPendingPublishBrandIds().size,
+                            isPublishingToGithub = false,
+                            githubPublishSuccess = true,
+                            githubPublishMessage = "GitHub'a yayınlandı (${result.newVersionLabel}) • Güncellenen dosyalar: $filesSummary"
+                        )
+                    }
+                }
+                is GitHubPublishResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            githubToken = repository.getGithubToken(),
+                            pendingPublishCount = repository.getPendingPublishBrandIds().size,
+                            isPublishingToGithub = false,
+                            githubPublishSuccess = false,
+                            githubPublishMessage = result.message
+                        )
+                    }
+                }
             }
         }
     }

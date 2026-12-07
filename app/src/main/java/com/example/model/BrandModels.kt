@@ -14,7 +14,10 @@ data class BrandDatabase(
     @Json(name = "markalar") val markalar: List<BrandItem> = emptyList(),
     @Json(name = "toplam_marka") val toplamMarka: Int = 0,
     @Json(name = "parca_boyutu") val parcaBoyutu: Int = 0,
-    @Json(name = "parcalar") val parcalar: List<String> = emptyList()
+    @Json(name = "parcalar") val parcalar: List<String> = emptyList(),
+    @Json(name = "parca_no") val parcaNo: Int? = null,
+    @Json(name = "toplam_parca") val toplamParca: Int? = null,
+    @Json(name = "marka_sayisi") val markaSayisi: Int? = null
 ) {
     val gorunenSurumNumarasi: String
         get() {

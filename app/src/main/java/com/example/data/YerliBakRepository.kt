@@ -44,6 +44,14 @@ class YerliBakRepository(private val context: Context) {
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
+    private val publishHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    private val githubPublisher by lazy { GitHubPublisher(moshi, publishHttpClient) }
+
     private val brandsCacheFile: File
         get() = File(context.filesDir, BRANDS_CACHE_FILENAME)
 
@@ -58,7 +66,13 @@ class YerliBakRepository(private val context: Context) {
 
     fun getRemoteJsonUrl(): String {
         val saved = prefs.getString(KEY_REMOTE_JSON_URL, DEFAULT_REMOTE_JSON_URL).orEmpty().trim()
-        return saved.ifEmpty { DEFAULT_REMOTE_JSON_URL }
+        if (saved.isEmpty() || saved.contains("/cancia44/yerlibak-db/", ignoreCase = true)) {
+            if (prefs.contains(KEY_REMOTE_JSON_URL)) {
+                prefs.edit().remove(KEY_REMOTE_JSON_URL).apply()
+            }
+            return DEFAULT_REMOTE_JSON_URL
+        }
+        return saved
     }
 
     fun setRemoteJsonUrl(url: String) {
@@ -86,6 +100,30 @@ class YerliBakRepository(private val context: Context) {
 
     fun setLastUpdateDate(date: String) {
         prefs.edit().putString(KEY_LAST_UPDATE_DATE, date.trim()).apply()
+    }
+
+    fun getGithubToken(): String = LocalTokenStore.loadToken(context)
+
+    fun saveGithubToken(token: String) {
+        LocalTokenStore.saveToken(context, token)
+    }
+
+    fun getPendingPublishBrandIds(): Set<String> {
+        return prefs.getStringSet(KEY_PENDING_PUBLISH_IDS, emptySet())
+            ?.toSet()
+            ?: emptySet()
+    }
+
+    private fun recordPendingPublishBrandId(brandId: String) {
+        val cleanId = brandId.trim()
+        if (cleanId.isEmpty()) return
+        val updated = HashSet(getPendingPublishBrandIds())
+        updated.add(cleanId)
+        prefs.edit().putStringSet(KEY_PENDING_PUBLISH_IDS, updated).apply()
+    }
+
+    private fun clearPendingPublishBrandIds() {
+        prefs.edit().remove(KEY_PENDING_PUBLISH_IDS).apply()
     }
 
     private fun todayFormatted(): String =
@@ -250,7 +288,7 @@ class YerliBakRepository(private val context: Context) {
         if (trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) {
             return trimmed
         }
-        val cleanRef = trimmed.removePrefix("./")
+        val cleanRef = trimmed.trimStart('.', '/')
         val resolved = indexUrl.toHttpUrlOrNull()?.resolve(cleanRef)?.toString()
         if (!resolved.isNullOrBlank()) return resolved
         val base = indexUrl.substringBeforeLast('/')
@@ -391,6 +429,7 @@ class YerliBakRepository(private val context: Context) {
                 guncellemeTarihi = todayStr,
                 markalar = updatedList
             )
+            recordPendingPublishBrandId(brandId)
             setLastUpdateDate(todayStr)
             saveDatabaseToCache(updatedDb)
             updatedDb
@@ -401,6 +440,7 @@ class YerliBakRepository(private val context: Context) {
             brandsCacheFile.delete()
         }
         prefs.edit().remove(KEY_REMOTE_JSON_URL).apply()
+        clearPendingPublishBrandIds()
         val embedded = sanitizeDatabase(readEmbeddedDatabase())
         val initialDate = embedded.gorunenGuncellemeTarihi
         val synced = embedded.copy(
@@ -431,12 +471,16 @@ class YerliBakRepository(private val context: Context) {
     suspend fun addBrand(currentDb: BrandDatabase, newBrand: BrandItem): BrandDatabase =
         withContext(Dispatchers.IO) {
             val todayStr = todayFormatted()
-            val updatedList = sanitizeBrands(listOf(newBrand) + currentDb.markalar)
+            val updatedList = sanitizeBrands(currentDb.markalar + listOf(newBrand))
             val updatedDb = currentDb.copy(
                 sonGuncelleme = todayStr,
                 guncellemeTarihi = todayStr,
                 markalar = updatedList
             )
+            val effectiveBrandId = updatedList.firstOrNull {
+                it.id == newBrand.id || it.markaAdi.trim().equals(newBrand.markaAdi.trim(), ignoreCase = true)
+            }?.id ?: newBrand.id
+            recordPendingPublishBrandId(effectiveBrandId)
             setLastUpdateDate(todayStr)
             saveDatabaseToCache(updatedDb)
             updatedDb
@@ -462,9 +506,38 @@ class YerliBakRepository(private val context: Context) {
             guncellemeTarihi = todayStr,
             markalar = updatedList
         )
+        recordPendingPublishBrandId(brandId)
         setLastUpdateDate(todayStr)
         saveDatabaseToCache(updatedDb)
         updatedDb
+    }
+
+    suspend fun publishChangesToGithub(
+        currentDb: BrandDatabase,
+        tokenInput: String,
+        overrideApiBaseUrl: String? = null
+    ): Pair<GitHubPublishResult, BrandDatabase?> = withContext(Dispatchers.IO) {
+        val cleanToken = tokenInput.trim()
+        if (cleanToken.isNotEmpty()) {
+            saveGithubToken(cleanToken)
+        }
+        val effectiveToken = cleanToken.ifEmpty { getGithubToken() }
+        val apiBaseUrl = overrideApiBaseUrl?.trim()?.ifEmpty { null }
+            ?: GitHubPublisher.DEFAULT_GITHUB_CONTENTS_API_URL
+
+        val (result, updatedDb) = githubPublisher.publishChanges(
+            token = effectiveToken,
+            currentDb = currentDb,
+            pendingBrandIds = getPendingPublishBrandIds(),
+            formattedDate = todayFormatted(),
+            apiBaseUrl = apiBaseUrl
+        )
+        if (result is GitHubPublishResult.Success && updatedDb != null) {
+            clearPendingPublishBrandIds()
+            setLastUpdateDate(updatedDb.sonGuncelleme)
+            saveDatabaseToCache(updatedDb)
+        }
+        result to updatedDb
     }
 
     fun exportDatabaseJson(database: BrandDatabase): String {
@@ -521,11 +594,12 @@ class YerliBakRepository(private val context: Context) {
         private const val KEY_WEBHOOK_URL = "webhook_url"
         private const val KEY_LAST_SUBMISSION_MS = "last_submission_ms"
         private const val KEY_LAST_UPDATE_DATE = "last_update_date"
+        private const val KEY_PENDING_PUBLISH_IDS = "pending_publish_brand_ids"
         private const val DEFAULT_UPDATE_DATE = "25.11.2026"
 
         // Varsayılan GitHub Raw veritabanı adresi (özel URL girilmediğinde veya ilk açılışta kullanılır)
         const val DEFAULT_REMOTE_JSON_URL =
-            "https://raw.githubusercontent.com/cancia44/yerlibak-db/main/markalar.json"
+            "https://raw.githubusercontent.com/cancia44/yerlibak-app/main/markalar.json"
         private const val DEFAULT_WEBHOOK_URL = ""
         const val COOLDOWN_MILLIS = 3 * 60 * 1000L // 3 dakika
 

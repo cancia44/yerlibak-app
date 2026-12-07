@@ -310,6 +310,8 @@ fun YerliBakApp(viewModel: YerliBakViewModel) {
                                     onToggleTheme = viewModel::toggleTheme,
                                     onCheckUpdates = viewModel::checkForUpdatesManually,
                                     onSaveDeveloperUrls = viewModel::saveDeveloperUrls,
+                                    onSaveGithubToken = viewModel::saveGithubToken,
+                                    onPublishToGithub = viewModel::publishChangesToGithub,
                                     onToggleBrandStatusForTesting = viewModel::toggleBrandStatusForTesting,
                                     onResetLocalCache = viewModel::resetLocalCache,
                                     onAddCustomBrand = viewModel::addCustomBrand,

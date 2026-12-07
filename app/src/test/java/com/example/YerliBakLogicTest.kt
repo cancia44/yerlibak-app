@@ -316,8 +316,21 @@ class YerliBakLogicTest {
     @Test
     fun repositoryDefaultRemoteUrl_matchesRequiredGithubRawEndpoint() {
         assertEquals(
-            "https://raw.githubusercontent.com/cancia44/yerlibak-db/main/markalar.json",
+            "https://raw.githubusercontent.com/cancia44/yerlibak-app/main/markalar.json",
             com.example.data.YerliBakRepository.DEFAULT_REMOTE_JSON_URL
         )
+        assertEquals(
+            "https://api.github.com/repos/cancia44/yerlibak-app/contents/",
+            com.example.data.GitHubPublisher.DEFAULT_GITHUB_CONTENTS_API_URL
+        )
+    }
+
+    @Test
+    fun gitHubPublisher_incrementsMinorVersionCorrectly() {
+        assertEquals("v10.1", com.example.data.GitHubPublisher.incrementMinorVersion("v10.0"))
+        assertEquals("v10.2", com.example.data.GitHubPublisher.incrementMinorVersion("v10.1"))
+        assertEquals("v10.10", com.example.data.GitHubPublisher.incrementMinorVersion("v10.9"))
+        assertEquals("10.1", com.example.data.GitHubPublisher.incrementMinorVersion("10.0"))
+        assertEquals("v10.1", com.example.data.GitHubPublisher.incrementMinorVersion("v10"))
     }
 }
