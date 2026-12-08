@@ -4,6 +4,9 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import com.example.model.BrandDatabase
+import com.example.model.ReportStatus
+import com.example.model.UserReport
+import com.example.model.UserReportsWrapper
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
@@ -142,6 +145,7 @@ class GitHubPublisher(
     private val httpClient: OkHttpClient
 ) {
     private val dbAdapter = moshi.adapter(BrandDatabase::class.java)
+    private val reportsAdapter = moshi.adapter(UserReportsWrapper::class.java)
     private val fileResponseAdapter = moshi.adapter(GitHubContentFileResponse::class.java)
     private val dirListAdapter = moshi.adapter<List<GitHubContentFileResponse>>(
         Types.newParameterizedType(List::class.java, GitHubContentFileResponse::class.java)
@@ -318,6 +322,83 @@ class GitHubPublisher(
         }
     }
 
+    fun fetchReportsFromGitHubApi(
+        token: String,
+        apiBaseUrl: String = DEFAULT_GITHUB_CONTENTS_API_URL
+    ): List<UserReport>? {
+        val cleanToken = token.trim()
+        if (cleanToken.isEmpty()) return null
+        val normalizedBase = apiBaseUrl.trimEnd('/') + "/"
+        return runCatching {
+            when (val res = fetchContentFile(normalizedBase + REPORTS_FILENAME, cleanToken)) {
+                is FetchResult.Found -> {
+                    val rawJson = res.file.content
+                        ?.replace("\n", "")
+                        ?.replace("\r", "")
+                        ?.decodeBase64()
+                        ?.utf8()
+                        ?: return@runCatching null
+                    reportsAdapter.fromJson(rawJson)?.bildirimler ?: emptyList()
+                }
+                FetchResult.NotFound -> emptyList()
+                is FetchResult.HttpError -> null
+            }
+        }.getOrNull()
+    }
+
+    fun publishReportsToGitHub(
+        token: String,
+        localReports: List<UserReport>,
+        removedReportIds: Set<String> = emptySet(),
+        commitMessage: String = "Kullanıcı bildirimleri güncellendi",
+        apiBaseUrl: String = DEFAULT_GITHUB_CONTENTS_API_URL
+    ): GitHubPublishResult {
+        val cleanToken = token.trim()
+        if (cleanToken.isEmpty()) {
+            return GitHubPublishResult.Error("Lütfen önce GitHub Token (PAT) giriniz.")
+        }
+        val normalizedBase = apiBaseUrl.trimEnd('/') + "/"
+        return try {
+            val fetchRes = fetchContentFile(normalizedBase + REPORTS_FILENAME, cleanToken)
+            if (fetchRes is FetchResult.HttpError) {
+                return GitHubPublishResult.Error(fetchRes.userMessage)
+            }
+            val remoteFile = (fetchRes as? FetchResult.Found)?.file
+            val remoteSha = remoteFile?.sha?.takeIf { it.isNotBlank() }
+            val remoteReports = remoteFile?.content
+                ?.replace("\n", "")
+                ?.replace("\r", "")
+                ?.decodeBase64()
+                ?.utf8()
+                ?.let { rawJson -> runCatching { reportsAdapter.fromJson(rawJson)?.bildirimler }.getOrNull() }
+                .orEmpty()
+
+            val merged = mergeReports(remoteReports, localReports)
+                .filterNot { it.id in removedReportIds }
+            val json = reportsAdapter.indent("  ").toJson(UserReportsWrapper(merged))
+            val base64 = json.encodeUtf8().base64()
+            val putError = putContentFile(
+                url = normalizedBase + REPORTS_FILENAME,
+                token = cleanToken,
+                commitMessage = commitMessage,
+                base64Content = base64,
+                sha = remoteSha
+            )
+            if (putError != null) {
+                GitHubPublishResult.Error("$REPORTS_FILENAME güncellenemedi: $putError")
+            } else {
+                GitHubPublishResult.Success(
+                    newVersionLabel = "pending_reports",
+                    updatedFiles = listOf(REPORTS_FILENAME),
+                    totalBrands = merged.size
+                )
+            }
+        } catch (e: Exception) {
+            val detail = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+            GitHubPublishResult.Error("Bildirim havuzu senkronizasyon hatası: $detail")
+        }
+    }
+
     private sealed class FetchResult {
         data class Found(val file: GitHubContentFileResponse) : FetchResult()
         data object NotFound : FetchResult()
@@ -402,7 +483,43 @@ class GitHubPublisher(
         const val DEFAULT_GITHUB_CONTENTS_API_URL =
             "https://api.github.com/repos/cancia44/yerlibak-app/contents/"
         private const val INDEX_FILENAME = "markalar.json"
+        const val REPORTS_FILENAME = "pending_reports.json"
         private const val DEFAULT_CHUNK_SIZE = 15_000
+
+        fun mergeReports(vararg lists: List<UserReport>): List<UserReport> {
+            val byId = LinkedHashMap<String, UserReport>()
+            for (list in lists) {
+                for (item in list) {
+                    val normalizedItem = if (item.barkodlar.isEmpty() && item.barkod.isNotBlank()) {
+                        val codes = item.allBarcodes()
+                        item.copy(barkodlar = codes, barkod = codes.joinToString(", "))
+                    } else if (item.barkodlar.isNotEmpty() && item.barkod.isBlank()) {
+                        item.copy(barkod = item.barkodlar.joinToString(", "))
+                    } else {
+                        item
+                    }
+                    val existing = byId[normalizedItem.id]
+                    if (existing == null) {
+                        byId[normalizedItem.id] = normalizedItem
+                    } else {
+                        val existingRank = ReportStatus.rank(existing.durumEtiketi)
+                        val newRank = ReportStatus.rank(normalizedItem.durumEtiketi)
+                        val winningStatus = if (newRank >= existingRank) normalizedItem.durumEtiketi else existing.durumEtiketi
+                        val combinedBarcodes = (existing.allBarcodes() + normalizedItem.allBarcodes()).distinct()
+                        byId[normalizedItem.id] = existing.copy(
+                            durumEtiketi = winningStatus,
+                            barkodlar = combinedBarcodes,
+                            barkod = combinedBarcodes.joinToString(", "),
+                            webhookIletildi = existing.webhookIletildi || normalizedItem.webhookIletildi,
+                            cihazModeli = existing.cihazModeli.ifBlank { normalizedItem.cihazModeli },
+                            platform = existing.platform.ifBlank { normalizedItem.platform },
+                            cihazKimligi = existing.cihazKimligi.ifBlank { normalizedItem.cihazKimligi }
+                        )
+                    }
+                }
+            }
+            return byId.values.sortedByDescending { it.olusturulmaMs }
+        }
 
         fun incrementMinorVersion(label: String): String {
             val trimmed = label.trim()

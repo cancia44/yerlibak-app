@@ -93,7 +93,9 @@ import com.example.model.BarcodeMatcher
 import com.example.model.BrandCategories
 import com.example.model.BrandItem
 import com.example.model.TurkishSearchNormalizer
+import com.example.model.UserReport
 import com.example.ui.YerliBakUiState
+import com.example.ui.components.ReportStatusBadge
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalYerliBakColors
 
@@ -105,6 +107,10 @@ fun SettingsScreen(
     onSaveDeveloperUrls: (String, String) -> Unit,
     onSaveGithubToken: (String) -> Unit,
     onPublishToGithub: (String) -> Unit,
+    onDeveloperUnlocked: () -> Unit,
+    onLockDeveloperMode: () -> Unit,
+    onRefreshIncomingReports: () -> Unit,
+    onOpenAdminReportReview: (UserReport) -> Unit,
     onToggleBrandStatusForTesting: (String) -> Unit,
     onResetLocalCache: () -> Unit,
     onAddCustomBrand: (String, String, String, Boolean, String, String) -> Unit,
@@ -414,6 +420,7 @@ fun SettingsScreen(
             onDismiss = { showPinDialog = false },
             onPinVerified = {
                 showPinDialog = false
+                onDeveloperUnlocked()
                 showDevConsoleDialog = true
             }
         )
@@ -423,6 +430,12 @@ fun SettingsScreen(
         DeveloperConsoleDialog(
             uiState = uiState,
             onDismiss = { showDevConsoleDialog = false },
+            onLockDeveloperMode = {
+                onLockDeveloperMode()
+                showDevConsoleDialog = false
+            },
+            onRefreshIncomingReports = onRefreshIncomingReports,
+            onOpenAdminReportReview = onOpenAdminReportReview,
             onSaveUrls = onSaveDeveloperUrls,
             onSaveGithubToken = onSaveGithubToken,
             onPublishToGithub = onPublishToGithub,
@@ -548,6 +561,9 @@ private fun DeveloperPinDialog(
 private fun DeveloperConsoleDialog(
     uiState: YerliBakUiState,
     onDismiss: () -> Unit,
+    onLockDeveloperMode: () -> Unit,
+    onRefreshIncomingReports: () -> Unit,
+    onOpenAdminReportReview: (UserReport) -> Unit,
     onSaveUrls: (String, String) -> Unit,
     onSaveGithubToken: (String) -> Unit,
     onPublishToGithub: (String) -> Unit,
@@ -560,6 +576,10 @@ private fun DeveloperConsoleDialog(
     val extraColors = LocalYerliBakColors.current
     val clipboardManager = LocalClipboardManager.current
     val context = LocalContext.current
+
+    LaunchedEffect(Unit) {
+        onRefreshIncomingReports()
+    }
 
     var remoteUrlInput by remember(uiState.remoteJsonUrl) {
         mutableStateOf(uiState.remoteJsonUrl.ifBlank { YerliBakRepository.DEFAULT_REMOTE_JSON_URL })
@@ -670,8 +690,16 @@ private fun DeveloperConsoleDialog(
                             style = MaterialTheme.typography.titleLarge
                         )
                     }
-                    TextButton(onClick = onDismiss) {
-                        Text("Kapat")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = onLockDeveloperMode,
+                            modifier = Modifier.testTag("dev_lock_mode_button")
+                        ) {
+                            Text("Kilitle", color = extraColors.boycottAccent)
+                        }
+                        TextButton(onClick = onDismiss) {
+                            Text("Kapat")
+                        }
                     }
                 }
 
@@ -1297,6 +1325,134 @@ private fun DeveloperConsoleDialog(
                                         color = if (isSuccess) extraColors.onLocalContainer else extraColors.onBoycottContainer,
                                         modifier = Modifier.padding(10.dp)
                                     )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = extraColors.cardBorder)
+
+                    // 2C. Incoming User Reports Pool (Admin Review)
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.background,
+                        border = BorderStroke(1.dp, extraColors.cardBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Gelen Kullanıcı Bildirimleri (${uiState.incomingReports.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (uiState.isSyncingIncomingReports) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    IconButton(
+                                        onClick = onRefreshIncomingReports,
+                                        modifier = Modifier.testTag("dev_refresh_incoming_reports_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = "Gelen bildirimleri yenile",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(visible = uiState.showPublishShortcutAfterApproval && uiState.pendingPublishCount > 0) {
+                                Button(
+                                    onClick = { onPublishToGithub(githubTokenInput) },
+                                    enabled = !uiState.isPublishingToGithub,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("dev_publish_now_shortcut_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CloudUpload,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Şimdi GitHub'a Yayınla (${uiState.pendingPublishCount} değişiklik)")
+                                }
+                            }
+
+                            if (uiState.incomingReports.isEmpty()) {
+                                Text(
+                                    text = "Merkezi bildirim havuzunda (pending_reports.json) henüz bekleyen veya incelenen bildirim yok.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                uiState.incomingReports.forEach { incomingReport ->
+                                    val reportBarcodes = incomingReport.allBarcodes()
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onOpenAdminReportReview(incomingReport) }
+                                            .testTag("dev_incoming_report_${incomingReport.id}"),
+                                        shape = MaterialTheme.shapes.small,
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(1.dp, extraColors.cardBorder)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = incomingReport.markaAdi,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                ReportStatusBadge(statusLabel = incomingReport.durumEtiketi)
+                                            }
+                                            Text(
+                                                text = "${incomingReport.bildirimTuru} • ${incomingReport.kategori} • ${incomingReport.tarihEtiketi}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (reportBarcodes.isNotEmpty()) {
+                                                Text(
+                                                    text = "Barkod: ${reportBarcodes.joinToString(", ")}",
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+                                            val deviceSummary = listOf(
+                                                incomingReport.cihazModeli,
+                                                incomingReport.cihazKimligi
+                                            ).filter { it.isNotBlank() }.joinToString(" • ")
+                                            if (deviceSummary.isNotBlank()) {
+                                                Text(
+                                                    text = "Cihaz: $deviceSummary",
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

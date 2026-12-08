@@ -57,20 +57,62 @@ data class BrandItem(
 data class UserReport(
     @Json(name = "id") val id: String,
     @Json(name = "bildirim_turu") val bildirimTuru: String,
+    @Json(name = "sekme_turu") val sekmeTuru: String = "",
     @Json(name = "marka_adi") val markaAdi: String,
     @Json(name = "barkod") val barkod: String,
+    @Json(name = "barkodlar") val barkodlar: List<String> = emptyList(),
     @Json(name = "kategori") val kategori: String,
     @Json(name = "gerekce") val gerekce: String,
+    @Json(name = "hata_turu") val hataTuru: String = "",
+    @Json(name = "dogru_bilgi") val dogruBilgi: String = "",
+    @Json(name = "hedef_marka_id") val hedefMarkaId: String = "",
+    @Json(name = "istek_basligi") val istekBasligi: String = "",
     @Json(name = "tarih_etiketi") val tarihEtiketi: String,
     @Json(name = "olusturulma_ms") val olusturulmaMs: Long,
-    @Json(name = "durum_etiketi") val durumEtiketi: String = "İnceleme Bekliyor",
-    @Json(name = "webhook_iletildi") val webhookIletildi: Boolean = false
-)
+    @Json(name = "durum_etiketi") val durumEtiketi: String = ReportStatus.PENDING,
+    @Json(name = "webhook_iletildi") val webhookIletildi: Boolean = false,
+    @Json(name = "cihaz_modeli") val cihazModeli: String = "",
+    @Json(name = "platform") val platform: String = "",
+    @Json(name = "cihaz_kimligi") val cihazKimligi: String = ""
+) {
+    fun allBarcodes(): List<String> {
+        val fromList = barkodlar.map { it.trim() }.filter { it.isNotEmpty() }
+        val fromSingle = barkod.split(",", ";", "\n")
+            .map { it.trim().filter { ch -> ch.isDigit() } }
+            .filter { it.isNotEmpty() }
+        return (fromList + fromSingle).distinct()
+    }
+
+    val isAppFeedback: Boolean
+        get() = sekmeTuru == ReportTabMode.APP_FEEDBACK.label ||
+            bildirimTuru.contains("Özellik İsteği", ignoreCase = true) ||
+            bildirimTuru.contains("Çökme Şikayeti", ignoreCase = true) ||
+            bildirimTuru.contains("Geri Bildirim", ignoreCase = true) ||
+            bildirimTuru.contains("Uygulama İstek", ignoreCase = true)
+
+    val isIncorrectInfoReport: Boolean
+        get() = sekmeTuru == ReportTabMode.INCORRECT_INFO.label ||
+            hataTuru.isNotBlank() ||
+            bildirimTuru.startsWith("Hatalı Bildir", ignoreCase = true) ||
+            bildirimTuru.contains("Hatalı Bilgi", ignoreCase = true)
+}
 
 @JsonClass(generateAdapter = true)
 data class UserReportsWrapper(
     @Json(name = "bildirimler") val bildirimler: List<UserReport> = emptyList()
 )
+
+object ReportStatus {
+    const val PENDING = "İnceleme Bekliyor"
+    const val IN_REVIEW = "İnceleniyor"
+    const val APPROVED = "Onaylandı"
+
+    fun rank(status: String): Int = when (status.trim()) {
+        APPROVED -> 3
+        IN_REVIEW -> 2
+        else -> 1
+    }
+}
 
 enum class StatusFilter(val label: String) {
     ALL("Tümü"),
@@ -143,12 +185,39 @@ object BrandCategories {
     }
 }
 
+enum class ReportTabMode(val label: String) {
+    NEW_PRODUCT("Ürün Bildir"),
+    INCORRECT_INFO("Hatalı Bildir"),
+    APP_FEEDBACK("Uygulama İstek / Şikayet")
+}
+
 object ReportTypes {
+    val productProposalTypes = listOf(
+        "Yeni Yerli/Bağımsız Ürün Öner",
+        "Yeni Boykot Ürünü Öner"
+    )
     val all = listOf(
         "Yeni Boykot Ürünü Öner",
         "Yeni Yerli/Bağımsız Ürün Öner",
         "Hatalı Bilgi / Liste Düzeltme",
         "Uygulama İstek & Şikayet"
+    )
+}
+
+object ErrorReportTypes {
+    val all = listOf(
+        "Yerli/Yabancı Etiketi Hatalı",
+        "Barkod Hatalı",
+        "Kategori Hatalı",
+        "Şirket/Bilgi Güncel Değil"
+    )
+}
+
+object AppFeedbackTypes {
+    val all = listOf(
+        "Özellik İsteği",
+        "Hata / Çökme Şikayeti",
+        "Diğer Geri Bildirim"
     )
 }
 
@@ -198,7 +267,19 @@ object TurkishSearchNormalizer {
     }
 }
 
+data class BarcodeConflict(
+    val barcode: String,
+    val existingBrand: BrandItem
+)
+
 object BarcodeMatcher {
+
+    fun parseStrictTokens(rawInput: String): List<String> {
+        return rawInput
+            .split(",", ";", "\n")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+    }
 
     fun parseEntries(rawInput: String): List<String> {
         return rawInput
@@ -215,6 +296,22 @@ object BarcodeMatcher {
         return tokens.all { token ->
             token.all { it.isDigit() } && (token.length in 6..9 || token.length == 12 || token.length == 13)
         }
+    }
+
+    fun findBarcodeConflicts(barcodes: List<String>, brands: List<BrandItem>): List<BarcodeConflict> {
+        if (barcodes.isEmpty() || brands.isEmpty()) return emptyList()
+        val conflicts = ArrayList<BarcodeConflict>()
+        for (rawCode in barcodes.distinct()) {
+            val clean = rawCode.trim()
+            if (clean.isEmpty()) continue
+            val exactBrand = brands.firstOrNull { brand ->
+                brand.barkodlar.any { it.trim() == clean }
+            }
+            if (exactBrand != null) {
+                conflicts.add(BarcodeConflict(barcode = clean, existingBrand = exactBrand))
+            }
+        }
+        return conflicts
     }
 
     fun findMatch(rawBarcode: String, brands: List<BrandItem>): BrandItem? {

@@ -55,6 +55,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.data.YerliBakRepository
 import com.example.ui.ScannerTarget
 import com.example.ui.YerliBakViewModel
+import com.example.ui.components.AdminReportReviewDialog
 import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.BrandDetailModalSheet
 import com.example.ui.screens.CategoriesScreen
@@ -289,18 +290,48 @@ fun YerliBakApp(viewModel: YerliBakViewModel) {
                             }
 
                             composable(ROUTE_REPORT) {
+                                val incorrectSuggestions = remember(
+                                    uiState.database,
+                                    uiState.incorrectSearchQuery,
+                                    uiState.incorrectBarcode,
+                                    uiState.selectedIncorrectBrand
+                                ) {
+                                    viewModel.filteredIncorrectBrandSuggestions()
+                                }
                                 ReportScreen(
                                     uiState = uiState,
+                                    onSelectReportTabMode = viewModel::selectReportTabMode,
                                     onSelectReportType = viewModel::updateReportType,
                                     onBrandNameChange = viewModel::updateReportBrandName,
                                     onBarcodeChange = viewModel::updateReportBarcode,
+                                    onAddBarcodes = viewModel::addReportBarcodesFromInput,
+                                    onRemoveBarcode = viewModel::removeReportBarcode,
                                     onOpenBarcodeScanner = {
                                         viewModel.openScanner(ScannerTarget.FILL_REPORT_BARCODE)
                                     },
                                     onSelectCategory = viewModel::updateReportCategory,
                                     onNotesChange = viewModel::updateReportNotes,
+                                    incorrectBrandSuggestions = incorrectSuggestions,
+                                    onIncorrectSearchQueryChange = viewModel::updateIncorrectSearchQuery,
+                                    onSelectIncorrectBrand = viewModel::selectIncorrectBrand,
+                                    onClearIncorrectBrand = viewModel::clearSelectedIncorrectBrand,
+                                    onIncorrectBarcodeChange = viewModel::updateIncorrectBarcode,
+                                    onOpenIncorrectBarcodeScanner = {
+                                        viewModel.openScanner(ScannerTarget.FILL_INCORRECT_BARCODE)
+                                    },
+                                    onSelectIncorrectErrorType = viewModel::updateIncorrectErrorType,
+                                    onIncorrectCorrectInfoChange = viewModel::updateIncorrectCorrectInfo,
+                                    onIncorrectNotesChange = viewModel::updateIncorrectNotes,
+                                    onSelectFeedbackType = viewModel::updateFeedbackType,
+                                    onFeedbackTitleChange = viewModel::updateFeedbackTitle,
+                                    onFeedbackDetailsChange = viewModel::updateFeedbackDetails,
                                     onSubmitReport = viewModel::submitUserReport,
-                                    onDismissMailBanner = viewModel::dismissLastSubmittedMailBanner
+                                    onDismissMailBanner = viewModel::dismissLastSubmittedMailBanner,
+                                    onSyncReportStatuses = viewModel::refreshIncomingReports,
+                                    onAdminInspectReport = viewModel::openAdminReportReview,
+                                    onPublishNow = {
+                                        viewModel.publishChangesToGithub(uiState.githubToken)
+                                    }
                                 )
                             }
 
@@ -312,6 +343,10 @@ fun YerliBakApp(viewModel: YerliBakViewModel) {
                                     onSaveDeveloperUrls = viewModel::saveDeveloperUrls,
                                     onSaveGithubToken = viewModel::saveGithubToken,
                                     onPublishToGithub = viewModel::publishChangesToGithub,
+                                    onDeveloperUnlocked = viewModel::unlockDeveloperMode,
+                                    onLockDeveloperMode = viewModel::lockDeveloperMode,
+                                    onRefreshIncomingReports = viewModel::refreshIncomingReports,
+                                    onOpenAdminReportReview = viewModel::openAdminReportReview,
                                     onToggleBrandStatusForTesting = viewModel::toggleBrandStatusForTesting,
                                     onResetLocalCache = viewModel::resetLocalCache,
                                     onAddCustomBrand = viewModel::addCustomBrand,
@@ -334,6 +369,28 @@ fun YerliBakApp(viewModel: YerliBakViewModel) {
                     alternatives = alternatives,
                     onDismiss = viewModel::closeBrandDetail,
                     onSelectAlternative = viewModel::openBrandDetail
+                )
+            }
+
+            // Admin-only User Report Review Dialog
+            val activeReviewReport = uiState.activeReportForAdminReview
+            if (uiState.isDeveloperModeUnlocked && activeReviewReport != null) {
+                AdminReportReviewDialog(
+                    report = activeReviewReport,
+                    pendingConflictApproval = uiState.pendingApprovalConflictRequest,
+                    isPublishingToGithub = uiState.isPublishingToGithub,
+                    githubPublishMessage = uiState.githubPublishMessage,
+                    githubPublishSuccess = uiState.githubPublishSuccess,
+                    onDismiss = viewModel::closeAdminReportReview,
+                    onMarkInReview = viewModel::markReportInReview,
+                    onRejectOrDelete = viewModel::rejectOrDeleteReport,
+                    onMarkFeedbackApproved = viewModel::markFeedbackApproved,
+                    onRequestApproveAndAddBrand = viewModel::requestApproveReportAndAddBrand,
+                    onConfirmConflictApproval = viewModel::confirmPendingApprovalDespiteConflict,
+                    onDismissConflictApproval = viewModel::dismissPendingApprovalConflict,
+                    onPublishNow = {
+                        viewModel.publishChangesToGithub(uiState.githubToken)
+                    }
                 )
             }
 

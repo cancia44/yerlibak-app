@@ -333,4 +333,212 @@ class YerliBakLogicTest {
         assertEquals("10.1", com.example.data.GitHubPublisher.incrementMinorVersion("10.0"))
         assertEquals("v10.1", com.example.data.GitHubPublisher.incrementMinorVersion("v10"))
     }
+
+    @Test
+    fun reportStatus_threeStagesAndRankOrder() {
+        assertEquals("İnceleme Bekliyor", com.example.model.ReportStatus.PENDING)
+        assertEquals("İnceleniyor", com.example.model.ReportStatus.IN_REVIEW)
+        assertEquals("Onaylandı", com.example.model.ReportStatus.APPROVED)
+
+        assertTrue(
+            com.example.model.ReportStatus.rank(com.example.model.ReportStatus.PENDING) <
+                com.example.model.ReportStatus.rank(com.example.model.ReportStatus.IN_REVIEW)
+        )
+        assertTrue(
+            com.example.model.ReportStatus.rank(com.example.model.ReportStatus.IN_REVIEW) <
+                com.example.model.ReportStatus.rank(com.example.model.ReportStatus.APPROVED)
+        )
+    }
+
+    @Test
+    fun gitHubPublisher_mergeReports_preservesHighestStatusAndDeviceMetadata() {
+        val localPending = com.example.model.UserReport(
+            id = "rep_1",
+            bildirimTuru = "Yeni Ürün",
+            markaAdi = "Torku",
+            kategori = "Gıda",
+            barkod = "8690123456789",
+            gerekce = "Yerli üretim eklensin lütfen.",
+            tarihEtiketi = "08.12.2026",
+            olusturulmaMs = 1000L,
+            durumEtiketi = com.example.model.ReportStatus.PENDING,
+            cihazModeli = "Pixel 9",
+            platform = "Android 15 (SDK 35)",
+            cihazKimligi = "YB-ABC1234567"
+        )
+        val remoteInReview = com.example.model.UserReport(
+            id = "rep_1",
+            bildirimTuru = "Yeni Ürün",
+            markaAdi = "Torku",
+            kategori = "Gıda",
+            barkod = "8690123456789",
+            gerekce = "Yerli üretim eklensin lütfen.",
+            tarihEtiketi = "08.12.2026",
+            olusturulmaMs = 1000L,
+            durumEtiketi = com.example.model.ReportStatus.IN_REVIEW
+        )
+        val otherApproved = com.example.model.UserReport(
+            id = "rep_2",
+            bildirimTuru = "Boykot Ekle",
+            markaAdi = "Ornek",
+            kategori = "İçecek",
+            barkod = "",
+            gerekce = "Merkez kaynak doğrulandı.",
+            tarihEtiketi = "08.12.2026",
+            olusturulmaMs = 2000L,
+            durumEtiketi = com.example.model.ReportStatus.APPROVED
+        )
+
+        val merged = com.example.data.GitHubPublisher.mergeReports(listOf(localPending), listOf(remoteInReview, otherApproved))
+        assertEquals(2, merged.size)
+        assertEquals("rep_2", merged[0].id)
+        val rep1 = merged.first { it.id == "rep_1" }
+        assertEquals(com.example.model.ReportStatus.IN_REVIEW, rep1.durumEtiketi)
+        assertEquals("Pixel 9", rep1.cihazModeli)
+        assertEquals("Android 15 (SDK 35)", rep1.platform)
+        assertEquals("YB-ABC1234567", rep1.cihazKimligi)
+    }
+
+    @Test
+    fun adminReportEmail_matchesRequestedRecipient() {
+        assertEquals("cancia48@gmail.com", com.example.ui.screens.ADMIN_REPORT_EMAIL)
+        assertEquals("pending_reports.json", com.example.data.GitHubPublisher.REPORTS_FILENAME)
+    }
+
+    @Test
+    fun barcodeConflicts_and_userReportAllBarcodes_workAccurately() {
+        val report = com.example.model.UserReport(
+            id = "r_multi",
+            bildirimTuru = "Yeni Ürün",
+            markaAdi = "Çoklu Marka",
+            barkod = "8697414055027, 8697414055034",
+            barkodlar = listOf("8697414055027", "8697414055034", "8697414055027"),
+            kategori = "Gıda",
+            gerekce = "Birden fazla barkod test kaydı.",
+            tarihEtiketi = "08.12.2026",
+            olusturulmaMs = 3000L
+        )
+        assertEquals(listOf("8697414055027", "8697414055034"), report.allBarcodes())
+
+        val existingBrand = com.example.model.BrandItem(
+            id = "mevcut_gida",
+            markaAdi = "Mevcut Gıda",
+            kategori = "Gıda",
+            durum = "LOCAL",
+            catiSirket = "Mevcut A.Ş.",
+            mensei = "Türkiye",
+            barkodlar = listOf("8697414055034"),
+            aciklama = "Mevcut"
+        )
+        val conflicts = com.example.model.BarcodeMatcher.findBarcodeConflicts(
+            barcodes = report.allBarcodes(),
+            brands = listOf(existingBrand)
+        )
+        assertEquals(1, conflicts.size)
+        assertEquals("8697414055034", conflicts.first().barcode)
+        assertEquals("Mevcut Gıda", conflicts.first().existingBrand.markaAdi)
+    }
+
+    @Test
+    fun userReport_classifiesIncorrectInfoAndAppFeedbackAccurately() {
+        val productProposal = com.example.model.UserReport(
+            id = "p1",
+            bildirimTuru = "Yeni Yerli Ürün Öner",
+            sekmeTuru = com.example.model.ReportTabMode.NEW_PRODUCT.label,
+            markaAdi = "Örnek Yerli",
+            barkod = "8690504010012",
+            kategori = "Gıda",
+            gerekce = "Yerli üretim açıklaması yeterince uzundur.",
+            tarihEtiketi = "08.12.2026",
+            olusturulmaMs = 1000L
+        )
+        assertFalse(productProposal.isAppFeedback)
+        assertFalse(productProposal.isIncorrectInfoReport)
+
+        val incorrectInfo = com.example.model.UserReport(
+            id = "i1",
+            bildirimTuru = "Hatalı Bildir: Kategori Hatalı",
+            sekmeTuru = com.example.model.ReportTabMode.INCORRECT_INFO.label,
+            markaAdi = "Torku",
+            barkod = "",
+            kategori = "Gıda",
+            hataTuru = "Kategori Hatalı",
+            dogruBilgi = "Süt Ürünleri olmalı",
+            hedefMarkaId = "torku",
+            gerekce = "Süt ürünleri rafında yer alıyor.",
+            tarihEtiketi = "08.12.2026",
+            olusturulmaMs = 2000L
+        )
+        assertFalse(incorrectInfo.isAppFeedback)
+        assertTrue(incorrectInfo.isIncorrectInfoReport)
+
+        val appFeedback = com.example.model.UserReport(
+            id = "f1",
+            bildirimTuru = "Özellik İsteği",
+            sekmeTuru = com.example.model.ReportTabMode.APP_FEEDBACK.label,
+            markaAdi = "Karanlık Mod İsteği",
+            barkod = "",
+            istekBasligi = "Karanlık Mod İsteği",
+            kategori = "Uygulama Geri Bildirimi",
+            gerekce = "Geliştirilmiş kontrast ayarı eklensin.",
+            tarihEtiketi = "08.12.2026",
+            olusturulmaMs = 3000L
+        )
+        assertTrue(appFeedback.isAppFeedback)
+        assertFalse(appFeedback.isIncorrectInfoReport)
+        assertEquals(4, com.example.model.ErrorReportTypes.all.size)
+        assertEquals(3, com.example.model.AppFeedbackTypes.all.size)
+    }
+
+    @Test
+    fun mailBody_formatsIncorrectInfoAndAppFeedbackReportsWithDeviceInfo() {
+        val incorrectReport = com.example.model.UserReport(
+            id = "mail_err_1",
+            bildirimTuru = "Hatalı Bildir: Kategori Hatalı",
+            sekmeTuru = com.example.model.ReportTabMode.INCORRECT_INFO.label,
+            markaAdi = "Adel",
+            barkod = "8681124115357",
+            barkodlar = listOf("8681124115357"),
+            kategori = "Kırtasiye",
+            hataTuru = "Kategori Hatalı",
+            dogruBilgi = "Kırtasiye ve Okul Gereçleri",
+            hedefMarkaId = "adel",
+            gerekce = "Doğru Bilgi: Kırtasiye ve Okul Gereçleri\nGerekçe: Raf düzeni farklı.",
+            tarihEtiketi = "08.12.2026",
+            olusturulmaMs = 4000L,
+            cihazModeli = "Pixel Test",
+            platform = "Android 15",
+            cihazKimligi = "YB-TEST0001"
+        )
+        val incorrectMail = com.example.ui.screens.buildReportMailBody(incorrectReport)
+        assertTrue(incorrectMail.contains("Form Sekmesi: Hatalı Bildir"))
+        assertTrue(incorrectMail.contains("Hata Türü: Kategori Hatalı"))
+        assertTrue(incorrectMail.contains("Doğru Olması Gereken Bilgi: Kırtasiye ve Okul Gereçleri"))
+        assertTrue(incorrectMail.contains("8681124115357"))
+        assertTrue(incorrectMail.contains("YB-TEST0001"))
+
+        val feedbackReport = com.example.model.UserReport(
+            id = "mail_fb_1",
+            bildirimTuru = "Özellik İsteği",
+            sekmeTuru = com.example.model.ReportTabMode.APP_FEEDBACK.label,
+            markaAdi = "Karanlık Tema",
+            barkod = "",
+            istekBasligi = "Karanlık Tema",
+            kategori = "Uygulama Geri Bildirimi",
+            gerekce = "Otomatik sistem teması desteği eklensin.",
+            tarihEtiketi = "08.12.2026",
+            olusturulmaMs = 5000L,
+            cihazModeli = "Pixel Test",
+            platform = "Android 15",
+            cihazKimligi = "YB-TEST0002"
+        )
+        val feedbackMail = com.example.ui.screens.buildReportMailBody(feedbackReport)
+        assertTrue(feedbackMail.contains("Form Sekmesi: Uygulama İstek / Şikayet"))
+        assertTrue(feedbackMail.contains("Bildirim Türü: Özellik İsteği"))
+        assertTrue(feedbackMail.contains("Başlık: Karanlık Tema"))
+        assertTrue(feedbackMail.contains("YB-TEST0002"))
+    }
 }
+
+
+

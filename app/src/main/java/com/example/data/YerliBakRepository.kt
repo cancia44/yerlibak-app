@@ -4,16 +4,13 @@ import android.content.Context
 import com.example.model.BrandDatabase
 import com.example.model.BrandItem
 import com.example.model.UserReport
-import com.example.model.UserReportsWrapper
 import com.squareup.moshi.JsonReader
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import okio.buffer
 import okio.sink
 import okio.source
@@ -35,8 +32,6 @@ class YerliBakRepository(private val context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val moshi: Moshi = Moshi.Builder().build()
     private val dbAdapter = moshi.adapter(BrandDatabase::class.java)
-    private val reportsAdapter = moshi.adapter(UserReportsWrapper::class.java)
-    private val singleReportAdapter = moshi.adapter(UserReport::class.java)
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -51,12 +46,12 @@ class YerliBakRepository(private val context: Context) {
         .build()
 
     private val githubPublisher by lazy { GitHubPublisher(moshi, publishHttpClient) }
+    private val reportSyncManager by lazy {
+        ReportSyncManager(context, prefs, moshi, httpClient, githubPublisher)
+    }
 
     private val brandsCacheFile: File
         get() = File(context.filesDir, BRANDS_CACHE_FILENAME)
-
-    private val reportsCacheFile: File
-        get() = File(context.filesDir, REPORTS_CACHE_FILENAME)
 
     fun isDarkTheme(): Boolean = prefs.getBoolean(KEY_DARK_THEME, false)
 
@@ -107,6 +102,15 @@ class YerliBakRepository(private val context: Context) {
     fun saveGithubToken(token: String) {
         LocalTokenStore.saveToken(context, token)
     }
+
+    fun isDeveloperModeUnlocked(): Boolean = reportSyncManager.isDeveloperModeUnlocked()
+
+    fun setDeveloperModeUnlocked(unlocked: Boolean) {
+        reportSyncManager.setDeveloperModeUnlocked(unlocked)
+    }
+
+    fun buildSenderDeviceMetadata(): Triple<String, String, String> =
+        reportSyncManager.buildSenderDeviceMetadata()
 
     fun getPendingPublishBrandIds(): Set<String> {
         return prefs.getStringSet(KEY_PENDING_PUBLISH_IDS, emptySet())
@@ -525,10 +529,32 @@ class YerliBakRepository(private val context: Context) {
         val apiBaseUrl = overrideApiBaseUrl?.trim()?.ifEmpty { null }
             ?: GitHubPublisher.DEFAULT_GITHUB_CONTENTS_API_URL
 
+        val pendingBrandIds = getPendingPublishBrandIds()
+        val pendingDeletedIds = reportSyncManager.getPendingDeletedReportIds()
+        if (pendingBrandIds.isEmpty() && reportSyncManager.hasPendingReportsSync()) {
+            val reportsSync = githubPublisher.publishReportsToGitHub(
+                token = effectiveToken,
+                localReports = reportSyncManager.loadIncomingReports(),
+                removedReportIds = pendingDeletedIds,
+                commitMessage = "Kullanıcı bildirimleri güncellendi",
+                apiBaseUrl = apiBaseUrl
+            )
+            if (reportsSync is GitHubPublishResult.Success) {
+                reportSyncManager.setPendingReportsSync(false)
+                reportSyncManager.clearPendingDeletedReportIds()
+                return@withContext GitHubPublishResult.Success(
+                    newVersionLabel = currentDb.surumEtiketi,
+                    updatedFiles = listOf(GitHubPublisher.REPORTS_FILENAME),
+                    totalBrands = currentDb.markalar.size
+                ) to currentDb
+            }
+            return@withContext reportsSync to null
+        }
+
         val (result, updatedDb) = githubPublisher.publishChanges(
             token = effectiveToken,
             currentDb = currentDb,
-            pendingBrandIds = getPendingPublishBrandIds(),
+            pendingBrandIds = pendingBrandIds,
             formattedDate = todayFormatted(),
             apiBaseUrl = apiBaseUrl
         )
@@ -536,6 +562,28 @@ class YerliBakRepository(private val context: Context) {
             clearPendingPublishBrandIds()
             setLastUpdateDate(updatedDb.sonGuncelleme)
             saveDatabaseToCache(updatedDb)
+
+            var finalFiles = result.updatedFiles
+            if (reportSyncManager.hasPendingReportsSync() ||
+                pendingDeletedIds.isNotEmpty() ||
+                reportSyncManager.loadIncomingReports().isNotEmpty()
+            ) {
+                val reportsSync = githubPublisher.publishReportsToGitHub(
+                    token = effectiveToken,
+                    localReports = reportSyncManager.loadIncomingReports(),
+                    removedReportIds = pendingDeletedIds,
+                    commitMessage = "Bildirim durumları güncellendi (${result.newVersionLabel})",
+                    apiBaseUrl = apiBaseUrl
+                )
+                if (reportsSync is GitHubPublishResult.Success) {
+                    reportSyncManager.setPendingReportsSync(false)
+                    reportSyncManager.clearPendingDeletedReportIds()
+                    if (GitHubPublisher.REPORTS_FILENAME !in finalFiles) {
+                        finalFiles = finalFiles + GitHubPublisher.REPORTS_FILENAME
+                    }
+                }
+            }
+            return@withContext result.copy(updatedFiles = finalFiles) to updatedDb
         }
         result to updatedDb
     }
@@ -545,47 +593,67 @@ class YerliBakRepository(private val context: Context) {
     }
 
     suspend fun loadSubmittedReports(): List<UserReport> = withContext(Dispatchers.IO) {
-        val file = reportsCacheFile
-        if (!file.exists()) return@withContext emptyList()
-        runCatching {
-            val json = file.readText(Charsets.UTF_8)
-            reportsAdapter.fromJson(json)?.bildirimler ?: emptyList()
-        }.getOrDefault(emptyList())
+        reportSyncManager.loadSubmittedReports()
     }
 
-    suspend fun submitReport(report: UserReport): List<UserReport> = withContext(Dispatchers.IO) {
-        var deliveredViaWebhook = false
-        val webhookUrl = getWebhookUrl()
-        if (webhookUrl.isNotBlank() &&
-            (webhookUrl.startsWith("https://", ignoreCase = true) || webhookUrl.startsWith("http://", ignoreCase = true))
-        ) {
-            runCatching {
-                val payload = singleReportAdapter.toJson(report)
-                val body = payload.toRequestBody("application/json; charset=utf-8".toMediaType())
-                val request = Request.Builder().url(webhookUrl).post(body).build()
-                httpClient.newCall(request).execute().use { resp ->
-                    deliveredViaWebhook = resp.isSuccessful
-                }
-            }
-        }
+    suspend fun loadIncomingReports(): List<UserReport> = withContext(Dispatchers.IO) {
+        reportSyncManager.loadIncomingReports()
+    }
 
-        val savedReport = report.copy(webhookIletildi = deliveredViaWebhook)
-        val existing = loadSubmittedReports()
-        val updated = listOf(savedReport) + existing
-        runCatching {
-            reportsCacheFile.writeText(
-                reportsAdapter.toJson(UserReportsWrapper(updated)),
-                Charsets.UTF_8
-            )
-        }
-        setLastSubmissionTimestampMs(savedReport.olusturulmaMs)
+    suspend fun syncReportsFromCentralPool(
+        overrideRemoteReportsUrl: String? = null,
+        overrideApiBaseUrl: String? = null
+    ): Pair<List<UserReport>, List<UserReport>> = withContext(Dispatchers.IO) {
+        reportSyncManager.syncReportsFromCentralPool(
+            remoteJsonUrl = getRemoteJsonUrl(),
+            webhookUrl = getWebhookUrl(),
+            githubToken = getGithubToken(),
+            overrideRemoteReportsUrl = overrideRemoteReportsUrl,
+            overrideApiBaseUrl = overrideApiBaseUrl
+        )
+    }
+
+    suspend fun submitReport(
+        report: UserReport,
+        overrideApiBaseUrl: String? = null
+    ): List<UserReport> = withContext(Dispatchers.IO) {
+        val updated = reportSyncManager.submitReport(
+            report = report,
+            webhookUrl = getWebhookUrl(),
+            githubToken = getGithubToken(),
+            overrideApiBaseUrl = overrideApiBaseUrl
+        )
+        setLastSubmissionTimestampMs(report.olusturulmaMs)
         updated
+    }
+
+    suspend fun updateReportStatus(
+        reportId: String,
+        newStatus: String,
+        overrideApiBaseUrl: String? = null
+    ): Triple<List<UserReport>, List<UserReport>, Boolean> = withContext(Dispatchers.IO) {
+        reportSyncManager.updateReportStatus(
+            reportId = reportId,
+            newStatus = newStatus,
+            githubToken = getGithubToken(),
+            overrideApiBaseUrl = overrideApiBaseUrl
+        )
+    }
+
+    suspend fun rejectOrDeleteReport(
+        reportId: String,
+        overrideApiBaseUrl: String? = null
+    ): Triple<List<UserReport>, List<UserReport>, Boolean> = withContext(Dispatchers.IO) {
+        reportSyncManager.rejectOrDeleteReport(
+            reportId = reportId,
+            githubToken = getGithubToken(),
+            overrideApiBaseUrl = overrideApiBaseUrl
+        )
     }
 
     companion object {
         private const val PREFS_NAME = "yerlibak_prefs"
         private const val BRANDS_CACHE_FILENAME = "brands_cache.json"
-        private const val REPORTS_CACHE_FILENAME = "reports_cache.json"
         private const val EMBEDDED_INDEX_FILENAME = "markalar.json"
         private const val LEGACY_EMBEDDED_ASSET_FILENAME = "yerlibak_db.json"
 
